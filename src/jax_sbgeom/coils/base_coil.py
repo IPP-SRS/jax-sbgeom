@@ -23,7 +23,11 @@ class Coil(ABC):
 
     @abstractmethod
     def tangent(self, s):       
-        '''Tangent vector as a function of normalised arc length s (0 <= s < 1)'''
+        '''
+        Unit tangent vector as a function of normalised arc length s (0 <= s < 1): the direction of the curve the coil
+        represents. Use it for directions (frames, force directions). It is parallel to `derivative` for smooth coils,
+        but not for a DiscreteCoil (see there).
+        '''
         ...
 
     @abstractmethod
@@ -44,10 +48,14 @@ class Coil(ABC):
     #  Derived geometric quantities. Default implementations differentiate `position` (forward
     #  mode), so they are exact for smooth coils (FourierCoil); classes whose `position` is not
     #  smooth override them (DiscreteCoil).
+    #  `derivative` is the line element of `position` (quadrature, speed, length). The direction
+    #  of the curve is `tangent`; do not normalise `derivative` for it, the two differ for a
+    #  DiscreteCoil.
     # ------------------------------------------------------------------------------------------
     def derivative(self, s):
         '''
         Derivative dx/ds of the position with respect to the normalised arc length s (not normalised, unlike `tangent`).
+        Use it for line elements, speed and length; for the direction of the curve use `tangent`.
         `position` acts pointwise on s, so one forward-mode pass gives the derivative at every s.
 
         Returns an array of shape s.shape + (3,).
@@ -328,9 +336,16 @@ class FiniteSizeCoil(Coil):
     def position(self, s):       
         return self.coil.position(s)
     
-    def tangent(self, s):        
+    def tangent(self, s):
         return self.coil.tangent(s)
-    
+
+    # Forwarded, so that a coil class with its own derivatives (DiscreteCoil) keeps them when it is wrapped.
+    def derivative(self, s):
+        return self.coil.derivative(s)
+
+    def second_derivative(self, s):
+        return self.coil.second_derivative(s)
+
     def centre(self):        
         return self.coil.centre()    
         

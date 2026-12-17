@@ -108,3 +108,11 @@ def test_discrete_coil():
         sq.curvature(0.1)
     # speed of the piecewise-linear interpolant: segment length x number of segments
     assert jnp.allclose(sq.speed(0.1), 4 * 2.0)
+
+
+def test_tangent_is_the_normalised_derivative_for_smooth_coils():
+    s = jnp.linspace(0, 1, 23, endpoint=False)
+    spline = jsb.coils.convert_to_spline_coil(DiscreteCoil.from_positions(_wavy().position(jnp.arange(64) / 64)), 16)
+    for c in (_wavy(), spline):
+        d = c.derivative(s)
+        assert jnp.allclose(c.tangent(s), d / jnp.linalg.norm(d, axis=-1, keepdims=True), atol=1e-12)

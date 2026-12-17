@@ -6,6 +6,8 @@ Filament fields use the periodic trapezoid rule on the analytic curve (spectrall
 
     Landreman & Hudson, "Magnetic fields of finite-cross-section coils" (2018): the regularised Biot-Savart integral
     (kernel softened by delta * a * b) plus local terms for the rectangular cross-section (equation numbers refer to the paper).
+
+Line elements come from `coil.derivative`, directions from `coil.tangent` (the two are not parallel for a DiscreteCoil).
 '''
 
 from functools import partial
@@ -190,7 +192,7 @@ def self_field(coil: FiniteSizeCoil, current: float, width: float, height: float
 
     speed = jnp.linalg.norm(d1, axis=-1, keepdims=True)
 
-    T = d1 / speed
+    T = coil.tangent(s)        # not d1 / speed: the frame (p, q) is perpendicular to coil.tangent
 
     kvec     = (d2 - jnp.sum(d2 * T, -1, keepdims=True) * T) / speed ** 2         # dT/dl
     p, q     = jnp.moveaxis(coil.finite_size_frame(s), -2, 0)

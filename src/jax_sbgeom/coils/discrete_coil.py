@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import numpy as onp
 from typing import Literal
 from .base_coil import Coil, _finite_size_from_data,_radial_vector_centroid_from_data, _frame_from_radial_vector
-from jax_sbgeom.jax_utils import interpolate_array_modulo_broadcasted, interpolate_fractions_modulo
+from jax_sbgeom.jax_utils import interpolate_array_modulo_broadcasted, interpolate_fractions_modulo, robust_grid_index_modulo
 from jax_sbgeom.jax_utils.numerical import reverse_except_begin
 
 import warnings
@@ -18,6 +18,10 @@ class DiscreteCoil(Coil):
     '''
     Class representing a coil defined by discrete positions and a centre.
     This centre is precomputed from the given positions. It does not feature in the computation of the coil positions; only the centre.
+
+    `position`, `derivative`, `speed` and `length` describe the closed polyline through the positions. `tangent` does not:
+    it is the chord-weighted estimate of the direction of the curve the points were sampled from, continuous in s. So
+    `tangent` is not `derivative / |derivative|` here. Use `derivative` for line elements and `tangent` for directions.
     '''
     positions    : jnp.ndarray  # [..., 3] Cartesian positions of discrete coil points
     _centre_i    : jnp.ndarray  # Centre of the coil: is simply the mean of the positions. This could be a cached property, but this does not play well with JAX.
@@ -58,6 +62,21 @@ class DiscreteCoil(Coil):
 
     def curvature(self, s):
         raise NotImplementedError("Curvature is not defined for a piecewise-linear DiscreteCoil; "
+                                  "convert it with convert_to_fourier_coil first.")
+
+    def derivative(self, s):
+        '''
+        Derivative dx/ds of the piecewise-linear position: the vector of the segment s lies on, times the number of
+        positions (the forward segment at the data points). Not parallel to `tangent`, see the class docstring.
+
+        Returns an array of shape s.shape + (3,).
+        '''
+        return _discrete_coil_derivative(self, s)
+
+    def second_derivative(self, s):
+        # Differentiating the polyline would give zero at every s without an error, and a caller that needs the
+        # curvature (e.g. fields.self_field) would silently lose its curvature terms.
+        raise NotImplementedError("The second derivative is not defined for a piecewise-linear DiscreteCoil; "
                                   "convert it with convert_to_fourier_coil first.")
 
     def position(self, s):
@@ -140,8 +159,7 @@ def _discrete_coil_discrete_tangent(discrete_coil : DiscreteCoil, index):
     length from the 3-point Lagrange formula with the two neighbouring chord lengths a and b,
         x' = -b/(a(a+b)) x[i-1] + (b-a)/(ab) x[i] + a/(b(a+b)) x[i+1].
     It is second-order accurate also for non-uniformly spaced points, where the central difference of the
-    neighbours is only first order (see presprocess/docs/tangent_definition.md in pre-sPROCESS for a comparison with
-    the forward segment, the central difference and the spectral derivative).
+    neighbours is only first order.
     '''
     n      = discrete_coil.positions.shape[0]
     x_prev = discrete_coil.positions[(index - 1) % n]
@@ -155,6 +173,13 @@ def _discrete_coil_discrete_tangent(discrete_coil : DiscreteCoil, index):
 @jax.jit
 def _discrete_coil_position(discrete_coil : DiscreteCoil,  s):
     return interpolate_array_modulo_broadcasted(discrete_coil.positions, s)
+
+@jax.jit
+def _discrete_coil_derivative(discrete_coil : DiscreteCoil, s):
+    n  = discrete_coil.positions.shape[0]
+    # robust index: s that is meant to lie on a data point must not fall on the previous segment by rounding
+    i0 = robust_grid_index_modulo(s, n)
+    return (_discrete_coil_discrete_position(discrete_coil, i0 + 1) - _discrete_coil_discrete_position(discrete_coil, i0)) * n
 
 @jax.jit
 def _discrete_coil_tangent(discrete_coil : DiscreteCoil, s):
