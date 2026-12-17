@@ -18,6 +18,10 @@ class DiscreteCoil(Coil):
     '''
     Class representing a coil defined by discrete positions and a centre.
     This centre is precomputed from the given positions. It does not feature in the computation of the coil positions; only the centre.
+
+    `position`, `derivative`, `speed` and `length` describe the closed polyline through the positions. `tangent` does not:
+    it is the chord-weighted estimate of the direction of the curve the points were sampled from, continuous in s. So
+    `tangent` is not `derivative / |derivative|` here. Use `derivative` for line elements and `tangent` for directions.
     '''
     positions    : jnp.ndarray  # [..., 3] Cartesian positions of discrete coil points
     _centre_i    : jnp.ndarray  # Centre of the coil: is simply the mean of the positions. This could be a cached property, but this does not play well with JAX.
@@ -58,6 +62,21 @@ class DiscreteCoil(Coil):
 
     def curvature(self, s):
         raise NotImplementedError("Curvature is not defined for a piecewise-linear DiscreteCoil; "
+                                  "convert it with convert_to_fourier_coil first.")
+
+    def derivative(self, s):
+        '''
+        Derivative dx/ds of the piecewise-linear position: the vector of the segment s lies on, times the number of
+        positions (the forward segment at the data points). Not parallel to `tangent`, see the class docstring.
+
+        Returns an array of shape s.shape + (3,).
+        '''
+        return _discrete_coil_derivative(self, s)
+
+    def second_derivative(self, s):
+        # Differentiating the polyline would give zero at every s without an error, and a caller that needs the
+        # curvature (e.g. fields.self_field) would silently lose its curvature terms.
+        raise NotImplementedError("The second derivative is not defined for a piecewise-linear DiscreteCoil; "
                                   "convert it with convert_to_fourier_coil first.")
 
     def position(self, s):
@@ -134,26 +153,46 @@ def _discrete_coil_discrete_position(discrete_coil : DiscreteCoil,  index):
     return discrete_coil.positions[index % discrete_coil.positions.shape[0]]
 
 @jax.jit
-def _discrete_coil_discrete_tangent(discrete_coil : DiscreteCoil, index):    
-    i1      = index + 1
-    pos_i0  = discrete_coil.positions[index % discrete_coil.positions.shape[0]]
-    pos_i1  = discrete_coil.positions[i1 %    discrete_coil.positions.shape[0]]
-    tangent = pos_i1 - pos_i0
-    tangent = tangent / jnp.linalg.norm(tangent, axis=-1, keepdims=True)
-    return tangent
+def _discrete_coil_discrete_tangent(discrete_coil : DiscreteCoil, index):
+    '''
+    Unit tangent at the discrete data point `index`: the derivative of the closed polyline with respect to chord
+    length from the 3-point Lagrange formula with the two neighbouring chord lengths a and b,
+        x' = -b/(a(a+b)) x[i-1] + (b-a)/(ab) x[i] + a/(b(a+b)) x[i+1].
+    It is second-order accurate also for non-uniformly spaced points, where the central difference of the
+    neighbours is only first order.
+    '''
+    n      = discrete_coil.positions.shape[0]
+    x_prev = discrete_coil.positions[(index - 1) % n]
+    x_i    = discrete_coil.positions[index % n]
+    x_next = discrete_coil.positions[(index + 1) % n]
+    a       = jnp.linalg.norm(x_i - x_prev, axis=-1, keepdims=True)
+    b       = jnp.linalg.norm(x_next - x_i, axis=-1, keepdims=True)
+    tangent = -b / (a * (a + b)) * x_prev + (b - a) / (a * b) * x_i + a / (b * (a + b)) * x_next
+    return tangent / jnp.linalg.norm(tangent, axis=-1, keepdims=True)
 
 @jax.jit
 def _discrete_coil_position(discrete_coil : DiscreteCoil,  s):
     return interpolate_array_modulo_broadcasted(discrete_coil.positions, s)
 
 @jax.jit
+def _discrete_coil_derivative(discrete_coil : DiscreteCoil, s):
+    n  = discrete_coil.positions.shape[0]
+    # robust index: s that is meant to lie on a data point must not fall on the previous segment by rounding
+    i0 = robust_grid_index_modulo(s, n)
+    return (_discrete_coil_discrete_position(discrete_coil, i0 + 1) - _discrete_coil_discrete_position(discrete_coil, i0)) * n
+
+@jax.jit
 def _discrete_coil_tangent(discrete_coil : DiscreteCoil, s):
     '''
-    Tangent is discontinuous at the discrete data points (position is piecewise-linear
-    between them); the forward segment is used by convention.
+    Continuous tangent: the chord-weighted tangents at the discrete data points (see _discrete_coil_discrete_tangent),
+    interpolated linearly in s between the two surrounding points and renormalised. (The position is piecewise-linear,
+    so this is a smoothed tangent, not the direction of the segment the position lies on.)
     '''
-    i0 = robust_grid_index_modulo(s, discrete_coil.positions.shape[0])
-    return _discrete_coil_discrete_tangent(discrete_coil, i0)
+    i0, i1, ds = interpolate_fractions_modulo(s, discrete_coil.positions.shape[0])
+    tangent_i0 = _discrete_coil_discrete_tangent(discrete_coil, i0)
+    tangent_i1 = _discrete_coil_discrete_tangent(discrete_coil, i1)
+    tangent    = (1.0 - ds)[..., jnp.newaxis] * tangent_i0 + ds[..., jnp.newaxis] * tangent_i1
+    return tangent / jnp.linalg.norm(tangent, axis=-1, keepdims=True)
 
 
 
