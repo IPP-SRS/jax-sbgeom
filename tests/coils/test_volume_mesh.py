@@ -110,6 +110,16 @@ def test_nodes_follow_the_grid_and_are_differentiable():
     assert onp.max(onp.abs(onp.asarray(compiled(WIDTH)) - onp.asarray(nodes(WIDTH)))) < 1e-13
 
 
+def test_layered_coordinates():
+    """A core with layers on both sides; without layers it is the core alone. A jax function of the sizes."""
+    x = onp.asarray(VM.layered_coordinates(0.25, 4, 0.05, 1, 0.1, 2))
+    assert onp.allclose(x, [-0.3, -0.25, -0.25 / 3, 0.25 / 3, 0.25, 0.3, 0.35], atol = 1e-15)
+    assert onp.allclose(VM.layered_coordinates(0.2, 3, 0.0, 0, 0.0, 0), [-0.2, 0.0, 0.2], atol = 1e-15)
+    assert onp.allclose(VM.layered_coordinates(0.2, 3, 0.06, 3, 0.0, 0), [-0.26, -0.24, -0.22, -0.2, 0.0, 0.2], atol = 1e-15)
+    derivative = jax.jacfwd(lambda t : VM.layered_coordinates(0.25, 4, t, 2, 0.1, 2))(0.05)
+    assert onp.allclose(derivative, [-1.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], atol = 1e-15)
+
+
 def test_uneven_grid():
     """The grid of the cross-section is free: layers of another thickness on every side."""
     coil = _coil()

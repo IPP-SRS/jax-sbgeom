@@ -73,6 +73,33 @@ def structured_hexahedra(n_s : int, n_u : int, n_v : int):
                       node(i_next, j, k), node(i_next, j + 1, k), node(i_next, j + 1, k + 1), node(i_next, j, k + 1)], axis = -1)
 
 
+def layered_coordinates(half_width, n_core : int, thickness_low, layers_low : int, thickness_high, layers_high : int):
+    '''
+    Coordinates of the nodes across one direction of a cross-section that has a core (the winding pack) with layers
+    (a casing) on both sides: the core from -half_width to half_width with n_core equally spaced nodes, below it
+    layers_low equal layers of the total thickness thickness_low, above it layers_high of thickness_high.
+
+    Parameters
+    ----------
+    half_width : float
+        Half the width of the core
+    n_core : int
+        Number of nodes across the core, its two surfaces included
+    thickness_low, thickness_high : float
+        Total thickness of the layers on the negative and on the positive side
+    layers_low, layers_high : int
+        Number of layers on each side; 0 for none (its thickness is then not used)
+    Returns
+    -------
+    jnp.ndarray [layers_low + n_core + layers_high]
+        Coordinates, ascending. The core is the nodes layers_low ... layers_low + n_core - 1.
+    '''
+    core = jnp.linspace(-half_width, half_width, n_core)
+    low  = -half_width - thickness_low * jnp.arange(layers_low, 0, -1) / max(layers_low, 1)
+    high =  half_width + thickness_high * jnp.arange(1, layers_high + 1) / max(layers_high, 1)
+    return jnp.concatenate([low, core, high])
+
+
 def structured_nodes(coil : FiniteSizeCoil, n_s : int, u : jnp.ndarray, v : jnp.ndarray):
     '''
     Node positions of a structured mesh of a coil: on each of n_s cross-sections, equally spaced in the coil
