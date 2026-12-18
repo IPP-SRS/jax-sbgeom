@@ -73,6 +73,30 @@ def structured_hexahedra(n_s : int, n_u : int, n_v : int):
                       node(i_next, j, k), node(i_next, j + 1, k), node(i_next, j + 1, k + 1), node(i_next, j, k + 1)], axis = -1)
 
 
+# Corners (VTK order of the hexahedron) of the six tetrahedra of a hexahedron. All six share the diagonal from corner 1
+# to corner 7; each has a positive volume when the hexahedron has. It is the split of scikit-fem's MeshHex.to_meshtet.
+_TETRAHEDRA_OF_HEXAHEDRON = onp.array([[0, 4, 1, 7], [0, 1, 3, 7], [1, 3, 7, 2], [7, 1, 2, 6], [1, 7, 5, 6], [4, 1, 7, 5]])
+
+
+def tetrahedra_of_hexahedra(hexahedra):
+    '''
+    Split every hexahedron into six tetrahedra that share one diagonal of the hexahedron (from corner 1 to corner 7).
+
+    Opposite faces of a hexahedron are cut along parallel diagonals, so the tetrahedra of neighbouring hexahedra of a
+    structured mesh (structured_hexahedra) fit: every inner triangle belongs to two tetrahedra.
+
+    Parameters
+    ----------
+    hexahedra : onp.ndarray [n, 8]
+        Node numbers of the corners of every hexahedron, in VTK order
+    Returns
+    -------
+    onp.ndarray [6 n, 4]
+        Node numbers of the corners of every tetrahedron. The tetrahedra 6 e ... 6 e + 5 fill the hexahedron e.
+    '''
+    return onp.asarray(hexahedra)[:, _TETRAHEDRA_OF_HEXAHEDRON].reshape(-1, 4)
+
+
 def layered_coordinates(half_width, n_core : int, thickness_low, layers_low : int, thickness_high, layers_high : int):
     '''
     Coordinates of the nodes across one direction of a cross-section that has a core (the winding pack) with layers

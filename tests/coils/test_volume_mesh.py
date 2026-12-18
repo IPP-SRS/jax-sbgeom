@@ -110,6 +110,37 @@ def test_nodes_follow_the_grid_and_are_differentiable():
     assert onp.max(onp.abs(onp.asarray(compiled(WIDTH)) - onp.asarray(nodes(WIDTH)))) < 1e-13
 
 
+def _tetrahedron_volumes(nodes, tetrahedra):
+    x = nodes[tetrahedra]
+    return onp.einsum("ei,ei->e", x[:, 1] - x[:, 0], onp.cross(x[:, 2] - x[:, 0], x[:, 3] - x[:, 0])) / 6.0
+
+
+def test_tetrahedra_of_hexahedra():
+    """Six tetrahedra per hexahedron: its corners, positive volumes, its volume in total, and a fit between
+    neighbours (every inner triangle belongs to two tetrahedra, every triangle of the surface to one)."""
+    hexahedra = VM.structured_hexahedra(N_S, N_U, N_V)
+    tetrahedra = VM.tetrahedra_of_hexahedra(hexahedra)
+    assert tetrahedra.shape == (6 * len(hexahedra), 4)
+    of_one = tetrahedra.reshape(len(hexahedra), 24)
+    assert all(set(t) == set(h) for t, h in zip(of_one.tolist(), hexahedra.tolist()))
+
+    coil = _coil()
+    nodes = onp.asarray(VM.structured_nodes(coil, N_S, *_grid(WIDTH, HEIGHT)))
+    volumes = _tetrahedron_volumes(nodes, tetrahedra)
+    assert onp.all(volumes > 0)
+    # a brick is filled exactly; the hexahedra of a coil have curved faces, which the flat triangles cut
+    cube = onp.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], dtype = float)
+    in_cube = _tetrahedron_volumes(cube, VM.tetrahedra_of_hexahedra(onp.arange(8)[None]))
+    assert onp.all(in_cube > 0) and abs(in_cube.sum() - 1.0) < 1e-15
+    assert abs(volumes.sum() / _hexahedron_volumes(nodes, hexahedra).sum() - 1.0) < 0.02
+
+    triangles = onp.sort(tetrahedra[:, [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]].reshape(-1, 3), axis = 1)
+    _, count = onp.unique(triangles, axis = 0, return_counts = True)
+    assert set(count.tolist()) == {1, 2}
+    quads_on_the_surface = 2 * N_S * ((N_U - 1) + (N_V - 1))
+    assert onp.sum(count == 1) == 2 * quads_on_the_surface
+
+
 def test_layered_coordinates():
     """A core with layers on both sides; without layers it is the core alone. A jax function of the sizes."""
     x = onp.asarray(VM.layered_coordinates(0.25, 4, 0.05, 1, 0.1, 2))
