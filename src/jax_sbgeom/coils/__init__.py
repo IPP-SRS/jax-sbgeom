@@ -6,6 +6,7 @@ from .spline_coil import SplineCoil, convert_to_spline_coil, convert_to_spline_c
 from .coil_meshing import mesh_coil_surface, mesh_coilset_surface, mesh_coil_volumetric
 from .coil_winding_surface import create_coil_winding_surface, create_optimized_coil_winding_surface, calculate_normals_from_closest_point_on_mesh
 from . import biot_savart
+from . import frame_rotation
 from .fields import filament_field, self_field, force_density_on_filament, inductance_matrix, total_inductance
 __all__ = ["Coil", "FiniteSizeCoil", "CoilSet",  "CentroidFrame", "FrenetSerretFrame", "RadialVectorFrame", "RotationMinimizedFrame",
            "CoilSet", "FiniteSizeCoilSet",
@@ -13,5 +14,5 @@ __all__ = ["Coil", "FiniteSizeCoil", "CoilSet",  "CentroidFrame", "FrenetSerretF
            "DiscreteCoil", "SplineCoil", "convert_to_spline_coil", "convert_to_spline_coilset",
             "mesh_coil_surface", "mesh_coilset_surface", "mesh_coil_volumetric",
             "create_coil_winding_surface", "create_optimized_coil_winding_surface", "calculate_normals_from_closest_point_on_mesh",
-            "biot_savart",
+            "biot_savart", "frame_rotation",
             "filament_field", "self_field", "force_density_on_filament", "inductance_matrix", "total_inductance"]
