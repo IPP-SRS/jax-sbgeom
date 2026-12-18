@@ -141,6 +141,10 @@ def test_optimize_rotation_recovers_the_room_between_rings():
     assert best > 1.03 * _allowed_between_rings(12)
     assert start < 0.95 * best
     assert (1 - 1e-3) * best < reached <= best * (1 + 1e-6)
+    # the surrogate is smooth: the optimiser ends where its gradient is small, not at a kink of the factor
+    gradient = jax.grad(FR.allowed_distance_objective)(
+        jnp.asarray(coefficients), jnp.asarray(x), jnp.asarray(p_ref), jnp.asarray(q_ref), 6, 400.0)
+    assert onp.max(onp.abs(onp.asarray(gradient))) < 1e-3
 
 
 def test_allowed_distance_objective_and_its_surrogate():

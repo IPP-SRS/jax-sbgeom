@@ -78,14 +78,21 @@ def _next_coil(a, nfp):
 
 
 # ------------------------------------------------------------------------------------------------ distance and factor
-def partial_orientation_factor(u, p, q):
+def partial_orientation_factor(u, p, q, smoothing = None):
     '''
     How far a square cross-section with the axes (p, q) reaches along the direction u, relative to its flat-on half
     width: |u.p| + |u.q| for u projected onto the plane of the cross-section, from 1 (flat-on) to sqrt(2) (corner-on).
     u need not be a unit vector and may have a component along the tangent.
+
+    The factor has a kink at flat-on, its minimum. With smoothing = eps the absolute values |c| of the two components
+    of the unit direction are replaced by sqrt(c^2 + eps^2), which is smooth and never smaller: the factor is then at
+    most 2 eps too large (about eps at flat-on).
     '''
     up, uq = jnp.sum(u * p, axis=-1), jnp.sum(u * q, axis=-1)
-    return (jnp.abs(up) + jnp.abs(uq)) / jnp.hypot(up, uq)
+    norm   = jnp.hypot(up, uq)
+    if smoothing is None:
+        return (jnp.abs(up) + jnp.abs(uq)) / norm
+    return jnp.sqrt((up / norm) ** 2 + smoothing ** 2) + jnp.sqrt((uq / norm) ** 2 + smoothing ** 2)
 
 
 def _nearest(displacement, distance, axis : int):
@@ -151,7 +158,40 @@ def field_period_distance_and_factor(x, p, q, nfp):
     -------
     distance, factor : jnp.ndarray [n_coils, 2 * n_samples]
     '''
-    return jax.vmap(distance_and_orientation_factor)(x, p, q, _next_coil(x, nfp), _next_coil(p, nfp), _next_coil(q, nfp))
+    pairs = _field_period_pairs(x, nfp)
+    return pairs[0], _pair_factor(pairs, p, q, nfp)
+
+
+def _nearest_pairs(x_a, x_b):
+    '''
+    The pairs of distance_and_orientation_factor without the factor: (distance, unit direction from a to b, index of
+    the point of a, index of the point of b), each with n_a + n_b pairs.
+    '''
+    displacement = x_b[None, :, :] - x_a[:, None, :]
+    distance     = jnp.linalg.norm(displacement, axis=-1)
+    d_a, u_a, j  = _nearest(displacement, distance, axis=1)
+    d_b, u_b, i  = _nearest(displacement, distance, axis=0)
+    return (jnp.concatenate([d_a, d_b]), jnp.concatenate([u_a, -u_b]),
+            jnp.concatenate([jnp.arange(x_a.shape[0]), i]), jnp.concatenate([j, jnp.arange(x_b.shape[0])]))
+
+
+def _field_period_pairs(x, nfp):
+    '''
+    _nearest_pairs of every coil of a field period (a) with its next neighbour (b): [n_coils, 2 * n_samples] each.
+    They depend on the positions only, not on the cross-sections.
+    '''
+    return jax.vmap(_nearest_pairs)(x, _next_coil(x, nfp))
+
+
+def _pair_factor(pairs, p, q, nfp, smoothing = None):
+    '''
+    Orientation factor [n_coils, 2 * n_samples] of the pairs of _field_period_pairs for the cross-section axes (p, q).
+    '''
+    _, direction, own, other = pairs
+    at = lambda a, index: jnp.take_along_axis(a, index[..., None], axis=1)
+    p_next, q_next = _next_coil(p, nfp), _next_coil(q, nfp)
+    return 0.5 * (partial_orientation_factor(direction, at(p, own), at(q, own), smoothing)
+                  + partial_orientation_factor(direction, at(p_next, other), at(q_next, other), smoothing))
 
 
 def minimum_allowed_distance(x, p, q, nfp):
@@ -201,21 +241,28 @@ def allowed_distance_objective(coefficients, x, p_ref, q_ref, nfp, sharpness : O
     nfp : int
         Number of field periods
     sharpness : float, optional
-        None: the true value, -min(distance / factor). It has a kink wherever the tightest pair changes, which stalls
-        a gradient based optimiser. A number: the smooth surrogate logsumexp(-sharpness * distance / factor) / sharpness,
-        to which every pair that is nearly the tightest contributes a gradient.
+        None: the true value, -min(distance / factor). It has a kink wherever the tightest pair changes and wherever
+        a cross-section is flat-on to its pair, which stalls a gradient based optimiser. A number (dimensionless): the
+        smooth surrogate logsumexp(-k * distance / factor) / k with k = sharpness / (smallest distance), to which
+        every pair within about 1 / sharpness of the tightest contributes a gradient, and with the factor smoothed
+        over an angle of 1 / sharpness (partial_orientation_factor). The surrogate is never below the true value.
     '''
-    n_modes = (coefficients.shape[-1] - 1) // 2
-    angle   = coefficients @ fourier_angle_basis(x.shape[1], n_modes).T
-    p, q    = rotate_cross_section(p_ref, q_ref, angle)
-    distance, factor = field_period_distance_and_factor(x, p, q, nfp)
-    allowed = (distance / factor).ravel()
+    return _allowed_distance_objective(coefficients, _field_period_pairs(x, nfp), p_ref, q_ref, nfp, sharpness)
+
+
+def _allowed_distance_objective(coefficients, pairs, p_ref, q_ref, nfp, sharpness = None):
+    n_modes  = (coefficients.shape[-1] - 1) // 2
+    angle    = coefficients @ fourier_angle_basis(p_ref.shape[1], n_modes).T
+    p, q     = rotate_cross_section(p_ref, q_ref, angle)
+    distance = pairs[0]
     if sharpness is None:
-        return -jnp.min(allowed)
-    return jax.scipy.special.logsumexp(-sharpness * allowed) / sharpness
+        return -jnp.min(distance / _pair_factor(pairs, p, q, nfp))
+    allowed = (distance / _pair_factor(pairs, p, q, nfp, 1.0 / sharpness)).ravel()
+    scale   = sharpness / jnp.min(distance)
+    return jax.scipy.special.logsumexp(-scale * allowed) / scale
 
 
-_surrogate_value_and_grad = jax.jit(jax.value_and_grad(allowed_distance_objective))
+_surrogate_value_and_grad = jax.jit(jax.value_and_grad(_allowed_distance_objective))
 
 
 def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0, start = None, options = None):
@@ -224,12 +271,12 @@ def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0
     a Fourier series of the angle per coil on top of the reference axes, optimised with L-BFGS-B on the smooth
     surrogate of allowed_distance_objective.
 
-    The surrogate has many nearly equal optima (the nearest pairs change while the cross-sections turn). With one
-    sharpness and the default tolerances the end point depends on the last digits of the input: on a set of 50 coils
-    the distance reached moves by a few 1e-4 of itself, and by more with more points. A sequence of sharpnesses, from
-    blunt to sharp, each optimisation started from the result of the one before, with tight tolerances
-    (options = dict(ftol=1e-15, gtol=1e-9, maxiter=20000, maxfun=200000)), ends within about 1e-5 at a larger
-    distance, for several times the work.
+    The surrogate is smooth, so the optimiser ends at a stationary point of it. That point lies a little below the
+    true optimum, which has cross-sections exactly flat-on to a neighbour, where the surrogate is rounded: for twelve
+    equally spaced rings by 3e-4 of the distance with sharpness 400. A sequence of sharpnesses, from blunt to sharp,
+    each optimisation started from the result of the one before, with tight tolerances
+    (options = dict(ftol=1e-15, gtol=1e-9, maxiter=20000, maxfun=200000)), closes most of this gap (5e-5 for
+    (50, 100, 400, 2000)), for many times the iterations.
 
     Parameters
     ----------
@@ -241,7 +288,8 @@ def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0
     n_modes : int
         Number of harmonics of the angle of every coil
     sharpness : float or sequence of float
-        Sharpness of the surrogate [1/m], or the sharpnesses of successive optimisations
+        Sharpness of the surrogate (dimensionless, see allowed_distance_objective), or the sharpnesses of successive
+        optimisations
     start : array [n_coils, 2 * n_modes + 1], optional
         Start coefficients; default zero (the reference axes)
     options : dict, optional
@@ -256,15 +304,15 @@ def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0
     x, p_ref, q_ref = (jnp.asarray(a) for a in (x, p_ref, q_ref))
     shape = (x.shape[0], 2 * n_modes + 1)
     start = onp.zeros(shape) if start is None else onp.asarray(start, dtype=float).reshape(shape)
-    first = float(jnp.min(field_period_distance_and_factor(x, p_ref, q_ref, nfp)[0]))
-    if not first > 0.0:
+    pairs = _field_period_pairs(x, nfp)  # they do not change while the cross-sections turn
+    if not float(jnp.min(pairs[0])) > 0.0:
         raise ValueError("neighbouring coils touch: the orientation towards a neighbour is undefined")
 
     flat = start.ravel()
     for sharp in onp.atleast_1d(onp.asarray(sharpness, dtype=float)):
 
         def objective(flat, sharp=sharp):
-            value, grad = _surrogate_value_and_grad(jnp.asarray(flat).reshape(shape), x, p_ref, q_ref, nfp, sharp)
+            value, grad = _surrogate_value_and_grad(jnp.asarray(flat).reshape(shape), pairs, p_ref, q_ref, nfp, sharp)
             return float(value), onp.asarray(grad, dtype=onp.float64).ravel()
 
         flat = minimize(objective, flat, jac=True, method="L-BFGS-B", options=options).x
