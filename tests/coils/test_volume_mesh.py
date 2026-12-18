@@ -12,10 +12,11 @@ N_S, N_U, N_V = 12, 3, 4
 WIDTH, HEIGHT = 0.3, 0.2
 
 
-def _coil(n = 40, wobble = 0.3):
-    """A closed non-planar coil through n points, with the centroid frame."""
+def _coil(n = 40, wobble = 0.3, shift = 0.0, scale = 1.0):
+    """A closed non-planar coil through n points, with the centroid frame. shift: moved by this length out of its
+    plane (along y); scale: larger by this factor within its plane."""
     theta = 2 * onp.pi * onp.arange(n) / n
-    points = onp.stack([3.0 + onp.cos(theta), wobble * onp.sin(2 * theta), 1.5 * onp.sin(theta)], axis = -1)
+    points = onp.stack([3.0 + scale * onp.cos(theta), shift + wobble * onp.sin(2 * theta), 1.5 * scale * onp.sin(theta)], axis = -1)
     coil = jsb.coils.convert_to_fourier_coil(jsb.coils.DiscreteCoil.from_positions(jnp.asarray(points)))
     return jsb.coils.FiniteSizeCoil.from_coil(coil, jsb.coils.CentroidFrame)
 
@@ -168,3 +169,112 @@ def test_uneven_grid():
     path = onp.sum(onp.linalg.norm(onp.roll(centres, -1, axis = 0) - centres, axis = -1), axis = 0).ravel()
     area = onp.outer(onp.diff(u), onp.diff(v)).ravel()
     assert onp.max(onp.abs(swept / (area * path) - 1.0)) < 2e-3
+
+
+# ------------------------------------------------------------------------------------------- between two coils
+def _pair(around):
+    """Two coils with their meshes: side by side (the second moved out of the plane of the first), or the second
+    around the first. Returns the nodes [2, n_s, n_u, n_v, 3] and the centre lines [2, n_s, 3]."""
+    coils = _coil(), (_coil(scale = 1.5) if around else _coil(shift = 0.5))
+    s = jnp.arange(N_S) / N_S
+    nodes = [onp.asarray(VM.structured_nodes(c, N_S, *_grid(WIDTH, HEIGHT))).reshape(N_S, N_U, N_V, 3) for c in coils]
+    return onp.stack(nodes), onp.stack([onp.asarray(c.position(s)) for c in coils])
+
+
+def _triangle_counts(tetrahedra):
+    """In how many tetrahedra every triangle of a mesh is."""
+    triangles = onp.sort(tetrahedra[:, [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]].reshape(-1, 3), axis = 1)
+    return onp.unique(triangles, axis = 0, return_counts = True)[1]
+
+
+def test_face_nodes():
+    """The nodes of each of the four outer faces: one row per cross-section, ascending across the face."""
+    addresses = VM.structured_node_addresses(N_S, N_U, N_V)
+    fixed = {0 : (1, 0), 1 : (1, N_U - 1), 2 : (2, 0), 3 : (2, N_V - 1)}  # side -> (part of the address, its value)
+    for side, (part, value) in fixed.items():
+        face   = VM.face_nodes(N_S, N_U, N_V, side)
+        across = 3 - part
+        assert face.shape == (N_S, (N_U, N_V)[across - 1])
+        assert onp.all(addresses[face][..., 0] == onp.arange(N_S)[:, None])
+        assert onp.all(addresses[face][..., part] == value)
+        assert onp.all(addresses[face][..., across] == onp.arange(face.shape[1])[None, :])
+
+
+def test_tetrahedra_between_layers():
+    """Layers of points that share one triangulation: every prism between two layers is three tetrahedra, which
+    fill it and fit to those of the neighbouring prisms."""
+    one = VM.tetrahedra_between_layers(onp.array([[0, 1, 2], [3, 4, 5]]), onp.array([[0, 1, 2]]))
+    assert onp.array_equal(one, [[0, 1, 2, 5], [0, 1, 5, 4], [0, 4, 5, 3]])
+    # three layers of a square of two triangles, with any node numbers: two skewed prisms on each other
+    layers     = onp.array([[10, 11, 12, 13], [20, 21, 22, 23], [5, 6, 7, 8]])
+    triangles  = onp.array([[0, 1, 2], [0, 2, 3]])
+    tetrahedra = VM.tetrahedra_between_layers(layers, triangles)
+    assert tetrahedra.shape == (2 * 2 * 3, 4)
+    assert onp.array_equal(tetrahedra[:3], [[10, 11, 12, 22], [10, 11, 22, 21], [10, 21, 22, 20]])
+    assert set(tetrahedra[:6].ravel().tolist()) == set(layers[:2].ravel().tolist())
+    assert set(tetrahedra[6:].ravel().tolist()) == set(layers[1:].ravel().tolist())
+    nodes  = onp.zeros((24, 3))
+    square = onp.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+    for height, numbers in enumerate(layers):
+        nodes[numbers] = onp.concatenate([square + 0.3 * height, onp.full((4, 1), 2.0 * height)], axis = 1)
+    volumes = _tetrahedron_volumes(nodes, tetrahedra)
+    assert onp.all(volumes > 0) and abs(volumes.sum() - 4.0) < 1e-14
+    count = _triangle_counts(tetrahedra)
+    assert set(count.tolist()) == {1, 2} and onp.sum(count == 1) == 2 * 2 + 4 * 2 * 2  # two ends, four sides
+
+
+@pytest.mark.parametrize("around", [False, True])
+def test_facing_side(around):
+    """The face of a coil that looks at another coil: the second side of the frame for coils side by side, the first
+    for one coil around the other (the outside of the inner coil, the inside of the outer one)."""
+    nodes, lines = _pair(around)
+    sides = VM.facing_side(nodes[0], lines[1]), VM.facing_side(nodes[1], lines[0])
+    assert sides == (1, 0) if around else set(sides) == {2, 3}
+    for own, other, side in ((0, 1, sides[0]), (1, 0, sides[1])):
+        def distance(side):
+            face = nodes[own].reshape(-1, 3)[VM.face_nodes(N_S, N_U, N_V, side)].reshape(-1, 3)
+            return onp.mean(onp.min(onp.linalg.norm(face[:, None] - lines[other][None], axis = -1), axis = 1))
+        assert all(distance(side) < distance(another) for another in range(4) if another != side)
+
+
+@pytest.mark.parametrize("around", [False, True])
+def test_tetrahedra_between_coils(around):
+    """The tetrahedra between the facing faces of two coils use the nodes of those faces and no others, each joins
+    the two coils, none is flat, and with the tetrahedra of the two coils they are one mesh without cracks: the faces
+    of the coils are cut along the same diagonals from both sides."""
+    nodes, lines = _pair(around)
+    n_one = N_S * N_U * N_V
+    tetrahedra, sides, folded = VM.tetrahedra_between_coils(nodes[0], nodes[1], lines[0], lines[1], 0, n_one)
+    assert sides == (VM.facing_side(nodes[0], lines[1]), VM.facing_side(nodes[1], lines[0])) and folded == 0
+    faces  = [VM.face_nodes(N_S, N_U, N_V, side) + first for side, first in zip(sides, (0, n_one))]
+    across = faces[0].shape[1]
+    assert across == (N_V if around else N_U)
+    assert tetrahedra.shape == (6 * N_S * (across - 1), 4)
+    assert set(tetrahedra.ravel().tolist()) == set(onp.concatenate(faces, axis = None).tolist())
+    of_second = tetrahedra >= n_one
+    assert onp.all(of_second.any(axis = 1) & ~of_second.all(axis = 1))
+    volumes = _tetrahedron_volumes(nodes.reshape(-1, 3), tetrahedra)
+    assert onp.all(volumes > 0) or onp.all(volumes < 0)
+    assert onp.min(onp.abs(volumes)) > 1e-3 * onp.mean(onp.abs(volumes))
+
+    coil  = VM.tetrahedra_of_hexahedra(VM.structured_hexahedra(N_S, N_U, N_V))
+    coils = [coil, coil + n_one]
+    assert VM.interface_mismatch(coils[0], tetrahedra) == 0 and VM.interface_mismatch(coils[1], tetrahedra) == 0
+    everything = onp.concatenate([*coils, tetrahedra])
+    count      = _triangle_counts(everything)
+    assert set(count.tolist()) == {1, 2}
+    on_a_coil = 4 * N_S * ((N_U - 1) + (N_V - 1))  # triangles of the surface of one coil
+    joined    = 2 * N_S * (across - 1)             # of them on the face that looks at the other coil
+    assert onp.sum(count == 1) == 2 * (on_a_coil - joined) + 4 * N_S  # and the two open edges of the strip
+    assert len(VM.surface_triangles(everything)) == onp.sum(count == 1)
+
+    # the same tetrahedra with the nodes across the face of the first coil in the other order: the diagonals do not fit
+    turned   = tetrahedra.copy()
+    of_first = turned < n_one
+    i, j, k  = VM.structured_node_addresses(N_S, N_U, N_V)[turned[of_first]].T
+    turned[of_first] = (i * N_U + (j if around else N_U - 1 - j)) * N_V + (N_V - 1 - k if around else k)
+    assert VM.interface_mismatch(coils[0], turned) > 0
+    if not around:
+        # the second coil with its first side reversed: every row across its face runs against that of the first coil
+        *_, folded = VM.tetrahedra_between_coils(nodes[0], nodes[1][:, ::-1], lines[0], lines[1], 0, n_one)
+        assert folded == N_S
