@@ -298,6 +298,56 @@ def tetrahedra_between_coils(nodes_a, nodes_b, line_a, line_b, first_a : int, fi
     return tetrahedra, (side_a, side_b), _folded_rows(column_a, column_b, triangles)
 
 
+def room_between_coils(edges_a, edges_b):
+    '''
+    How far two finite-size coils stay apart: the smallest distance by which a point on the surface of one coil is
+    outside the cross-section of the other, taken in the cross-section whose centre is nearest to the point. Negative
+    when the coils overlap, by the depth of the overlap.
+
+    Parameters
+    ----------
+    edges_a, edges_b : onp.ndarray [n, 2, 2, 3]
+        The four edges of each coil along it: the corners of its cross-sections (structured_nodes with the two ends of
+        u and of v, reshaped). n has to resolve the coil: the cross-sections are taken as they are, not interpolated.
+    Returns
+    -------
+    float
+        The room between the coils [m]
+    '''
+    edges  = onp.asarray(edges_a), onp.asarray(edges_b)
+    inside = -onp.inf
+    for one, other in (edges, edges[::-1]):
+        centre  = one.mean(axis = (1, 2))
+        sides   = one[:, 1, 0] - one[:, 0, 0], one[:, 0, 1] - one[:, 0, 0]
+        half    = [0.5 * onp.linalg.norm(side, axis = 1) for side in sides]
+        axes    = [side / onp.linalg.norm(side, axis = 1, keepdims = True) for side in sides]
+        # the surface of the other coil: its corners and the middles of its four sides
+        points  = onp.concatenate([other, 0.5 * (other[:, :1] + other[:, 1:]).repeat(2, axis = 1), 0.5 * (other[:, :, :1] + other[:, :, 1:]).repeat(2, axis = 2)]).reshape(-1, 3)
+        nearest = onp.argmin(onp.linalg.norm(points[:, None, :] - centre[None, :, :], axis = -1), axis = 1)
+        offset  = points - centre[nearest]
+        depth   = [h[nearest] - onp.abs(onp.sum(offset * axis[nearest], axis = 1)) for h, axis in zip(half, axes)]
+        inside  = max(inside, float(onp.max(onp.minimum(*depth))))
+    return -inside
+
+
+def inverted_tetrahedra(corners):
+    '''
+    Number of tetrahedra that are the other way round than most of them (turned inside out), by the sign of their
+    volume. 0 for a valid mesh whose tetrahedra all list their corners in the same sense.
+
+    Parameters
+    ----------
+    corners : onp.ndarray [n_tetrahedra, 4, 3]
+        Positions of the corners of every tetrahedron
+    Returns
+    -------
+    int
+    '''
+    corners = onp.asarray(corners)
+    signed  = onp.linalg.det(corners[:, 1:] - corners[:, :1])
+    return int(min(onp.sum(signed > 0), onp.sum(signed < 0)))
+
+
 def surface_triangles(tetrahedra):
     '''
     The triangles that belong to one tetrahedron only: the surface of a mesh of tetrahedra.

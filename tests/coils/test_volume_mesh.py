@@ -278,3 +278,88 @@ def test_tetrahedra_between_coils(around):
         # the second coil with its first side reversed: every row across its face runs against that of the first coil
         *_, folded = VM.tetrahedra_between_coils(nodes[0], nodes[1][:, ::-1], lines[0], lines[1], 0, n_one)
         assert folded == N_S
+
+
+# ------------------------------------------------------------- between coils whose cross-sections are turned
+def _turned_coil(shift, twist, waves, n = 40, n_frame = 256):
+    """_coil moved out of its plane by `shift`, with its cross-section turned about the centre line by the angle
+    twist * sin(2 pi waves s) from the centroid frame: its faces do not look straight at a neighbour everywhere."""
+    theta  = 2 * onp.pi * onp.arange(n) / n
+    points = onp.stack([3.0 + onp.cos(theta), shift + 0.3 * onp.sin(2 * theta), 1.5 * onp.sin(theta)], axis = -1)
+    line   = jsb.coils.convert_to_fourier_coil(jsb.coils.DiscreteCoil.from_positions(jnp.asarray(points)))
+    s      = jnp.arange(n_frame) / n_frame
+    radial  = onp.asarray(jsb.coils.FiniteSizeCoil.from_coil(line, jsb.coils.CentroidFrame).radial_vector(s))
+    tangent = onp.asarray(line.tangent(s))
+    second  = onp.cross(tangent / onp.linalg.norm(tangent, axis = 1, keepdims = True), radial)
+    angle   = twist * onp.sin(2 * onp.pi * waves * onp.asarray(s))[:, None]
+    return jsb.coils.FiniteSizeCoil.from_coil(line, jsb.coils.RadialVectorFrame, jnp.asarray(onp.cos(angle) * radial + onp.sin(angle) * second))
+
+
+def _edges(coil, u, v, n = 256):
+    """The four edges of a coil along it [n, 2, 2, 3]: the corners of its cross-sections."""
+    ends = jnp.asarray([u[0], u[-1]]), jnp.asarray([v[0], v[-1]])
+    return onp.asarray(VM.structured_nodes(coil, n, *ends)).reshape(n, 2, 2, 3)
+
+
+def _room(coil_a, coil_b, u, v):
+    return VM.room_between_coils(_edges(coil_a, u, v), _edges(coil_b, u, v))
+
+
+def test_room_between_coils():
+    """How far two coils stay apart: the distance of their planes less the height for two coils side by side, the
+    distance of the two curves less the width for one around the other; negative by as much as they overlap; the
+    same whichever coil is named first. The thickness of a layer on every side takes twice itself away."""
+    u, v  = _grid(WIDTH, HEIGHT)
+    flat  = _coil(wobble = 0.0)
+    for shift in (0.5, 0.25, 0.15):
+        beside = _coil(wobble = 0.0, shift = shift)
+        assert abs(_room(flat, beside, u, v) - (shift - HEIGHT)) < 1e-3
+        assert abs(_room(beside, flat, u, v) - (shift - HEIGHT)) < 1e-3
+    around = _coil(wobble = 0.0, scale = 1.5)  # the two curves are 0.5 apart where they are nearest
+    assert abs(_room(flat, around, u, v) - (0.5 - WIDTH)) < 2e-3
+    layered = VM.layered_coordinates(WIDTH / 2, N_U, 0.03, 1, 0.03, 1), VM.layered_coordinates(HEIGHT / 2, N_V, 0.03, 1, 0.03, 1)
+    assert abs(_room(flat, _coil(wobble = 0.0, shift = 0.5), *layered) - (0.5 - HEIGHT - 0.06)) < 1e-3
+
+
+def test_inverted_tetrahedra():
+    """The number of tetrahedra that are the other way round than most: none when all are alike, whichever way."""
+    corners = onp.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    several = onp.stack([corners + shift for shift in range(5)])
+    assert VM.inverted_tetrahedra(several) == 0 and VM.inverted_tetrahedra(several[:, [0, 2, 1, 3]]) == 0
+    several[1] = several[1][[1, 0, 2, 3]]
+    several[4] = several[4][[0, 1, 3, 2]]
+    assert VM.inverted_tetrahedra(several) == 2 and VM.inverted_tetrahedra(several[:, [0, 2, 1, 3]]) == 2
+
+
+@pytest.mark.parametrize("n_s", [24, 48])
+@pytest.mark.parametrize("layers", [False, True])
+@pytest.mark.parametrize("twist, waves", [(0.5, 1), (0.8, 1), (0.8, 2)])
+def test_tetrahedra_between_turned_coils(twist, waves, layers, n_s):
+    """Two coils that do not touch, the cross-section of the second turned against that of the first by up to
+    `twist` radians along the coil. Up to 0.5 rad, and up to 0.8 rad without thin layers at the edges of the faces,
+    the tetrahedra between them are all the same way round. With 0.8 rad and thin layers some are turned inside
+    out: the mesh has no remedy for faces that do not look at each other, the frame of the coils must provide that,
+    and inverted_tetrahedra is the check. In every case they are one mesh with the tetrahedra of the coils."""
+    if layers:
+        u = VM.layered_coordinates(0.15, 3, 0.02, 1, 0.02, 1)
+        v = VM.layered_coordinates(0.10, 3, 0.02, 1, 0.02, 1)
+    else:
+        u, v = jnp.linspace(-0.15, 0.15, 4), jnp.linspace(-0.10, 0.10, 4)
+    coils = _coil(), _turned_coil(0.6, twist, waves)
+    assert _room(*coils, u, v) > 0.1
+    s     = jnp.arange(n_s) / n_s
+    shape = (n_s, len(u), len(v))
+    nodes = [onp.asarray(VM.structured_nodes(c, n_s, u, v)).reshape(*shape, 3) for c in coils]
+    lines = [onp.asarray(c.position(s)) for c in coils]
+    n_one = n_s * len(u) * len(v)
+    tetrahedra, _, folded = VM.tetrahedra_between_coils(nodes[0], nodes[1], lines[0], lines[1], 0, n_one)
+    assert folded == 0
+    inverted = VM.inverted_tetrahedra(onp.concatenate(nodes).reshape(-1, 3)[tetrahedra])
+    if twist > 0.5 and layers:
+        assert 0 < inverted < 0.05 * len(tetrahedra)
+    else:
+        assert inverted == 0, f"{inverted} of {len(tetrahedra)} tetrahedra are turned inside out"
+
+    coil  = VM.tetrahedra_of_hexahedra(VM.structured_hexahedra(*shape))
+    assert VM.interface_mismatch(coil, tetrahedra) == 0 and VM.interface_mismatch(coil + n_one, tetrahedra) == 0
+    assert set(_triangle_counts(onp.concatenate([coil, coil + n_one, tetrahedra])).tolist()) == {1, 2}
