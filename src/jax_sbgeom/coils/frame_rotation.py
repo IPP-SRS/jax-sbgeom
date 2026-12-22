@@ -265,7 +265,8 @@ def _allowed_distance_objective(coefficients, pairs, p_ref, q_ref, nfp, sharpnes
 _surrogate_value_and_grad = jax.jit(jax.value_and_grad(_allowed_distance_objective))
 
 
-def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0, start = None, options = None):
+def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0, start = None, options = None,
+                      limit : Optional[float] = None):
     '''
     Rotation angles of the cross-sections of the coils of one field period that maximise the minimum allowed distance:
     a Fourier series of the angle per coil on top of the reference axes, optimised with L-BFGS-B on the smooth
@@ -294,6 +295,11 @@ def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0
         Start coefficients; default zero (the reference axes)
     options : dict, optional
         Options of scipy's L-BFGS-B (ftol, gtol, maxiter, maxfun); default: scipy's
+    limit : float, optional
+        Largest angle [rad] by which a cross-section may turn from the reference axes: every coefficient is kept
+        within limit / (2 * n_modes + 1), so the angle, a sum of 2 * n_modes + 1 terms, stays within the limit (it
+        usually stays well below). Without a limit the angle is free: the allowed distance repeats with every
+        quarter turn, and the optimum found can turn a cross-section by many turns along a coil.
 
     Returns
     -------
@@ -308,6 +314,7 @@ def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0
     if not float(jnp.min(pairs[0])) > 0.0:
         raise ValueError("neighbouring coils touch: the orientation towards a neighbour is undefined")
 
+    bounds = None if limit is None else [(-limit / shape[1], limit / shape[1])] * start.size
     flat = start.ravel()
     for sharp in onp.atleast_1d(onp.asarray(sharpness, dtype=float)):
 
@@ -315,7 +322,7 @@ def optimize_rotation(x, p_ref, q_ref, nfp, n_modes : int = 4, sharpness = 100.0
             value, grad = _surrogate_value_and_grad(jnp.asarray(flat).reshape(shape), pairs, p_ref, q_ref, nfp, sharp)
             return float(value), onp.asarray(grad, dtype=onp.float64).ravel()
 
-        flat = minimize(objective, flat, jac=True, method="L-BFGS-B", options=options).x
+        flat = minimize(objective, flat, jac=True, method="L-BFGS-B", bounds=bounds, options=options).x
     return flat.reshape(shape)
 
 

@@ -147,6 +147,21 @@ def test_optimize_rotation_recovers_the_room_between_rings():
     assert onp.max(onp.abs(onp.asarray(gradient))) < 1e-3
 
 
+def test_optimize_rotation_within_a_limit():
+    # With a limit no cross-section turns from the reference axes by more than it, and the room is not less than at
+    # the start. Without one the same optimisation turns further (test above: by about 0.6 rad back).
+    x, t, p, q = _field_period(2, 6)
+    p_ref, q_ref = _turned_reference(x, t, p, q, 0.6)
+    start = float(FR.minimum_allowed_distance(jnp.asarray(x), jnp.asarray(p_ref), jnp.asarray(q_ref), 6))
+    coefficients = FR.optimize_rotation(x, p_ref, q_ref, 6, n_modes=3, sharpness=400.0, limit=0.2)
+    angle = jnp.asarray(coefficients) @ FR.fourier_angle_basis(64, 3).T
+    assert 0.05 < float(jnp.max(jnp.abs(angle))) <= 0.2
+    reached = float(FR.minimum_allowed_distance(jnp.asarray(x), *FR.rotate_cross_section(jnp.asarray(p_ref), jnp.asarray(q_ref), angle), 6))
+    assert reached > start
+    free = jnp.asarray(FR.optimize_rotation(x, p_ref, q_ref, 6, n_modes=3, sharpness=400.0)) @ FR.fourier_angle_basis(64, 3).T
+    assert float(jnp.max(jnp.abs(free))) > 0.3
+
+
 def test_allowed_distance_objective_and_its_surrogate():
     x, t, p, q = _field_period(2, 4)
     zero = jnp.zeros((2, 5))
